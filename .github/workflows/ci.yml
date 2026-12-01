@@ -42,12 +42,12 @@ jobs:
           const d = JSON.parse(fs.readFileSync('response.json', 'utf8'));
           const ok = Array.isArray(d.items) ? d.items.filter(x => x && x.dataOk).length : 0;
           const requested = d.sourceSummary?.requestedSymbols;
-          if (d.version !== '1.6.1-stable') throw new Error('unexpected version: ' + d.version);
+          if (d.version !== '1.7.0') throw new Error('unexpected version: ' + d.version);
           if (!Array.isArray(d.items) || d.items.length !== 7) throw new Error('expected 7 ETF items');
           if (!d.krxCloseDate) throw new Error('missing krxCloseDate');
-          if (!d.snapshot?.asOfAt) throw new Error('missing common as-of');
+          if (!d.snapshot?.asOfAt) throw new Error('missing snapshot cutoff');
           if (!Number.isFinite(d.snapshot?.lagSec) || d.snapshot.lagSec < 600) throw new Error('safe lag missing: ' + d.snapshot?.lagSec);
-          if (!Number.isFinite(requested) || requested > 16) throw new Error('unexpected requestedSymbols: ' + requested);
+          if (!Number.isFinite(requested) || requested > 58) throw new Error('unexpected requestedSymbols: ' + requested);
           if (ok < 5) throw new Error('too few usable ETF estimates: ' + ok);
           const semi = d.items.find(x => x.code === '381180');
           const ai = d.items.find(x => x.code === '487230');
@@ -55,6 +55,10 @@ jobs:
           if (semi?.calibrationScale !== 0.75) throw new Error('semi calibration missing');
           if (ai?.calibrationScale !== 0.8) throw new Error('AI calibration missing');
           if (!['basket','basket-fallback'].includes(ai?.mode)) throw new Error('AI basket mode missing: ' + ai?.mode);
+          const portfolios = d.items.filter(item => ['381170','481190','487230','0183J0'].includes(item.code));
+          if (portfolios.some(item => !item.holdingsDate)) throw new Error('missing portfolio dates');
+          if (d.items.some(item => !item.qualityLabel || /실시간/.test(item.qualityLabel))) throw new Error('missing or unexpected quality label');
+          if (Object.keys(d.validation?.byCode || {}).length !== 7) throw new Error('missing validation statistics');
           if (gold?.calibrationScale !== 0.8) throw new Error('gold calibration missing');
           console.log(JSON.stringify({
             version: d.version,

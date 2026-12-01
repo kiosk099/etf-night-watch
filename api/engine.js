@@ -1,149 +1,154 @@
-const {CFG,selectKrxReferenceConsensus,findExactClose,ratioLatest,fairEquity,pct,marketSession,classifyQuality,applyMoveScale,latestAtOrBefore}=require('./core');
-const {loadDailies,loadCharts,cacheStats}=require('./market');
+const {
+  CFG,selectKrxReferenceConsensus,findExactClose,ratioLatest,fairEquity,pct,
+  marketSession,classifyQuality,applyMoveScale,latestAtOrBefore
+} = require('./core');
+const {loadDailies,loadCharts,loadHoldings,cacheStats} = require('./market');
+const backupHoldings = require('./holdings.json');
+const validation = require('./validation.json');
 
-const SAFE_LAG_SEC=10*60;
+const VERSION = '1.7.0';
+const SAFE_LAG_SEC = 10*60;
+const MAX_FX_SKEW = 15*60;
+const MIN_COVERAGE = 0.75;
+const iso = t => Number.isFinite(t) ? new Date(t*1000).toISOString() : null;
 
-function symbolSet(){
-  const s=new Set(['KRW=X']);
-  for(const c of CFG){
-    if(c.primary)s.add(c.primary);
-    if(c.future)s.add(c.future);
-    if(c.backupFuture)s.add(c.backupFuture);
-    if(c.holdings)Object.keys(c.holdings).forEach(symbol=>s.add(symbol));
-  }
-  return s;
-}
-function latestTs(points){return points?.length ? points[points.length-1]?.t || null : null;}
-function activeDriverSymbols(){
-  const s=new Set(['KRW=X']);
-  for(const c of CFG){
-    if(c.type==='future'||c.type==='timed') s.add(c.primary);
-    else if(c.future) s.add(c.future);
-    else if(c.backupFuture) s.add(c.backupFuture);
-    else if(c.primary) s.add(c.primary);
-  }
-  return [...s];
-}
-function commonAsOf(charts,now,safeLagSec=SAFE_LAG_SEC){
-  const cap=Math.max(0,now-safeLagSec), drivers=activeDriverSymbols();
-  const latest={},missing=[];
-  for(const symbol of drivers){
-    const p=latestAtOrBefore(charts[symbol]||[],cap);
-    if(p?.t) latest[symbol]=p.t;
-    else missing.push(symbol);
-  }
-  const times=Object.values(latest);
-  const t=times.length?Math.min(cap,...times):cap;
-  return {t,cap,lagSec:Math.max(0,now-t),drivers,latest,missing};
-}
-
-function basketEquity(c,charts,anchorT,targetT){
-  const future=charts[c.future]||charts[c.backupFuture]||null;
-  const entries=Object.entries(c.holdings||{});
-  const total=entries.reduce((sum,[,weight])=>sum+weight,0);
-  let weighted=0,covered=0,maxAge=0,sourceAt=null,adjustFailed=false;
-  for(const [symbol,weight] of entries){
-    const x=fairEquity(charts[symbol]||[],future,anchorT,targetT);
-    if(!x?.factor)continue;
-    if(x.adjustFailed)adjustFailed=true;
-    weighted+=weight*x.factor;
-    covered+=weight;
-    maxAge=Math.max(maxAge,x.ageSec||0);
-    sourceAt=sourceAt==null?x.sourceAt:Math.min(sourceAt,x.sourceAt);
-  }
-  const coverage=total?covered/total:0;
-  if(coverage>=0.70){
-    return {factor:weighted/covered,sourceAt,ageSec:maxAge,mode:'basket',coverage,adjustFailed};
-  }
-  if(c.primary){
-    const x=fairEquity(charts[c.primary]||[],future,anchorT,targetT);
-    if(x)return {...x,mode:'basket-fallback',coverage};
+function usableHoldings(code, live, now) {
+  for (const record of [live,backupHoldings[code] && {...backupHoldings[code],source:'snapshot'}]) {
+    if (!record) continue;
+    const age = now - Date.parse(`${record.date}T00:00:00+09:00`)/1000;
+    if (age >= 0 && age <= 14*86400) return record;
   }
   return null;
 }
 
-async function buildEstimate({now=Math.floor(Date.now()/1000),debug=false}={}) {
-  const session=marketSession(now), codes=CFG.map(c=>c.code);
-  const dailyResult=await loadDailies(codes);
-  const K=selectKrxReferenceConsensus(dailyResult.rows,new Date(now*1000));
-  if(!K)throw Error('최근 확정 KRX 종가 기준일을 찾지 못했습니다.');
-
-  const symbols=symbolSet(), anchorAgeSec=Math.max(0,now-K.t), range=anchorAgeSec>4.5*86400?'1mo':'5d';
-  const chartResult=await loadCharts(symbols,range,6), charts=chartResult.charts;
-  const asOf=commonAsOf(charts,now);
-  const targetT=Math.max(K.t,asOf.t);
-  const fxR=ratioLatest(charts['KRW=X']||[],K.t,targetT), fxFactor=fxR?.factor||1, fxFallback=!fxR, items=[];
-
-  for(const c of CFG){
-    const close=findExactClose(dailyResult.rows[c.code],K.date);
-    let calc=null;
-    if(c.type==='future'||c.type==='timed'){
-      const r=ratioLatest(charts[c.primary]||[],K.t,targetT);
-      if(r)calc={factor:r.factor,sourceAt:r.sourceAt,ageSec:Math.max(0,now-r.sourceAt),mode:'direct'};
-    }else if(c.type==='basket'){
-      calc=basketEquity(c,charts,K.t,targetT);
-      if(calc?.sourceAt) calc.ageSec=Math.max(0,now-calc.sourceAt);
-    }else{
-      const future=charts[c.future]||charts[c.backupFuture]||null;
-      const x=fairEquity(charts[c.primary]||[],future,K.t,targetT);
-      if(x)calc={factor:x.factor,sourceAt:x.sourceAt,ageSec:Math.max(0,now-x.sourceAt),mode:x.source,adjustFailed:x.adjustFailed};
+function symbolSet(holdings) {
+  const symbols = new Set(['KRW=X']);
+  for (const c of CFG) {
+    for (const symbol of [c.primary,c.future,c.backupFuture,...Object.keys(holdings[c.code]?.weights||{})]) {
+      if (symbol) symbols.add(symbol);
     }
+  }
+  return symbols;
+}
 
-    const dataOk=!!close?.v&&!!calc?.factor;
-    const rawFactor=dataOk?calc.factor*fxFactor:null;
-    const calibrationScale=c.moveScale??1;
-    // 보정계수는 기초자산 변동에만 적용하고, 환율 변동은 1:1로 반영한다.
-    const factor=dataOk?applyMoveScale(calc.factor,calibrationScale)*fxFactor:null;
-    const combinedAge=dataOk?Math.max(calc.ageSec||0,fxR?.sourceAt?Math.max(0,now-fxR.sourceAt):0):null;
-    const q=classifyQuality(session,combinedAge,{proxy:c.type==='proxy',fxFallback,adjustFailed:!!calc?.adjustFailed});
+function chooseFutures(c,charts,anchorT,cap) {
+  const options = [c.future,c.backupFuture].filter(Boolean);
+  const chosen = options.find(symbol => ratioLatest(charts[symbol],anchorT,cap,30*60));
+  return {points:charts[chosen],backup:!!chosen && chosen !== c.future};
+}
 
-    items.push({
-      code:c.code,name:c.name,marketClose:close?.v??null,
-      estimate:factor?close.v*factor:null,
-      expectedMovePct:factor?pct(factor):null,
-      rawExpectedMovePct:rawFactor?pct(rawFactor):null,
-      underlyingMovePct:calc?.factor?pct(calc.factor):null,
-      fxMovePct:fxR?.factor?pct(fxR.factor):0,
-      fxMode:fxFallback?'neutral-fallback':'live-or-last',
-      futureAdjustFailed:!!calc?.adjustFailed,
-      calibrationScale,
-      coverage:calc?.coverage??null,
-      modelLabel:c.modelLabel,confidence:c.confidence,
-      quality:q.quality,qualityLabel:dataOk?q.label:'미수신',
-      dataOk,anchorDate:K.date,anchorSource:close?.source||'unavailable',
-      asOfAt:new Date(targetT*1000).toISOString(),
-      asOfLagSec:Math.max(0,now-targetT),
-      sourceAt:calc?.sourceAt?new Date(calc.sourceAt*1000).toISOString():null,
-      sourceAgeSec:combinedAge,mode:calc?.mode||null
-    });
+function basketEquity(c, holdings, charts, future, anchorT, targetT) {
+  const entries = Object.entries(holdings?.weights||{});
+  const total = entries.reduce((sum,[,weight])=>sum+weight,0);
+  const proxy = () => fairEquity(charts[c.primary],future,anchorT,targetT);
+  const results = entries.flatMap(([symbol,weight]) => {
+    const x = fairEquity(charts[symbol],future,anchorT,targetT);
+    return x && !x.adjustFailed ? [{...x,weight}] : [];
+  });
+  const covered = results.reduce((sum,x)=>sum+x.weight,0);
+  const coverage = Math.min(1,covered);
+  if (covered < MIN_COVERAGE) {
+    const x = proxy();
+    return x ? {...x,mode:'basket-fallback',coverage,proxy:true} : null;
   }
 
-  const result={
-    version:'1.6.1-stable',
-    generatedAt:new Date(now*1000).toISOString(),
-    snapshot:{
-      frozen:!['PRE','REG','POST'].includes(session.code),
-      targetAt:new Date(targetT*1000).toISOString(),
-      asOfAt:new Date(targetT*1000).toISOString(),
-      lagSec:Math.max(0,now-targetT),
-      safeLagSec:SAFE_LAG_SEC,
-      label:session.label
-    },
-    session,krxCloseDate:K.date,krxAnchorAt:new Date(K.t*1000).toISOString(),
-    krxCloseSource:K.source,krxConsensus:{votes:K.votes,total:K.total},
-    fx:{movePct:fxR?.factor?pct(fxR.factor):0,dataOk:!!fxR,fallback:fxFallback,sourceAt:fxR?.sourceAt?new Date(fxR.sourceAt*1000).toISOString():null,ageSec:fxR?.sourceAt?Math.max(0,now-fxR.sourceAt):null},
-    items,
-    sourceSummary:{requestedSymbols:symbols.size,chartFailures:Object.keys(chartResult.errors).length,dailyFailures:Object.keys(dailyResult.errors).length},
-    disclaimer:'10분 안전지연과 공통 as-of 시각을 적용해 서로 다른 시점의 시세를 섞지 않고 계산한 개인 참고용 추정치입니다.'
+  const missing = Math.max(0,total-covered);
+  const fill = missing > 0.005 ? proxy() : null;
+  if (fill && !fill.adjustFailed) results.push({...fill,weight:missing});
+  const weighted = results.reduce((sum,x)=>sum+x.weight*(x.factor-1),0);
+  const futureTimes = results.map(x=>x.futureAt).filter(Number.isFinite);
+  return {
+    factor:1+weighted/Math.max(1,total),mode:'basket',coverage,
+    equityAt:Math.min(...results.map(x=>x.equityAt)),
+    futureAt:futureTimes.length ? Math.min(...futureTimes) : null,
+    effectiveAt:Math.min(...results.map(x=>x.futureAt??x.equityAt)),
+    proxy:!!fill && !fill.adjustFailed,
+    adjustFailed:missing > 0.02 && (!fill || fill.adjustFailed)
   };
-  if(debug)result.debug={
-    chartRange:range,symbols:[...symbols],
-    asOf,
-    latestBySymbol:Object.fromEntries([...symbols].map(s=>[s,latestTs(charts[s])?new Date(latestTs(charts[s])*1000).toISOString():null])),
-    chartErrors:chartResult.errors,chartCache:chartResult.cache,
-    dailyErrors:dailyResult.errors,dailyCache:dailyResult.cache,
+}
+
+function estimateItem(c, close, holdings, charts, K, cap, now) {
+  const direct = c.type==='future'||c.type==='timed';
+  const futures = chooseFutures(c,charts,K.t,cap);
+  const candidates = [charts[c.primary],futures.points,...Object.keys(holdings?.weights||{}).map(s=>charts[s])];
+  const latest = Math.max(...candidates.map(points=>latestAtOrBefore(points,cap)?.t??-Infinity));
+  const fxEnd = latestAtOrBefore(charts['KRW=X'],latest);
+  let target = latest;
+  if (fxEnd && latest-fxEnd.t<=MAX_FX_SKEW) target = fxEnd.t;
+  const alignedFx = fxEnd && latest-fxEnd.t<=MAX_FX_SKEW;
+  const fx = alignedFx ? ratioLatest(charts['KRW=X'],K.t,target) : null;
+  const ratio = direct ? ratioLatest(charts[c.primary],K.t,target) : null;
+  const calc = direct
+    ? ratio && {factor:ratio.factor,futureAt:ratio.sourceAt,mode:'direct'}
+    : c.type==='basket'
+      ? basketEquity(c,holdings,charts,futures.points,K.t,target)
+      : fairEquity(charts[c.primary],futures.points,K.t,target);
+
+  const fxFactor = fx?.factor??1;
+  const scale = c.moveScale??1;
+  const candidateFactor = calc ? applyMoveScale(calc.factor,scale)*fxFactor : null;
+  const dataOk = !!close && candidateFactor>0 && Number.isFinite(candidateFactor);
+  const effectiveAt = calc?.effectiveAt ?? calc?.futureAt ?? calc?.equityAt;
+  const sourceAgeSec = effectiveAt == null ? null : now-Math.min(effectiveAt,fx?.sourceAt??effectiveAt);
+  const quality = classifyQuality({
+    dataOk,ageSec:sourceAgeSec,fxFallback:!fx,adjustFailed:!!calc?.adjustFailed,
+    proxy:!!calc?.proxy||futures.backup,estimated:!direct && !!calc?.futureAt
+  });
+
+  return {
+    code:c.code,name:c.name,marketClose:close?.v??null,
+    estimate:dataOk ? close.v*candidateFactor : null,
+    expectedMovePct:dataOk ? pct(candidateFactor) : null,
+    rawExpectedMovePct:dataOk ? pct(calc.factor*fxFactor) : null,
+    underlyingMovePct:calc ? pct(calc.factor) : null,fxMovePct:fx ? pct(fx.factor) : null,
+    fxMode:fx?'aligned':'unavailable',futureAdjustFailed:!!calc?.adjustFailed,
+    calibrationScale:scale,coverage:calc?.coverage??null,
+    holdingsDate:holdings?.date??null,holdingsSource:holdings?.source??null,
+    modelLabel:c.modelLabel,confidence:c.confidence,quality:quality.quality,qualityLabel:quality.label,
+    dataOk,anchorDate:K.date,
+    anchorSource:close?.source||'unavailable',asOfAt:iso(target),
+    asOfLagSec:Number.isFinite(target)?now-target:null,
+    sourceAt:iso(effectiveAt),sourceAgeSec,mode:calc?.mode??null,
+    equityAt:iso(calc?.equityAt),futureAt:iso(calc?.futureAt),fxAt:iso(fx?.sourceAt)
+  };
+}
+
+async function buildEstimate({now=Math.floor(Date.now()/1000),debug=false}={}) {
+  const session = marketSession(now);
+  const [dailyResult,holdingsResult] = await Promise.all([
+    loadDailies(CFG.map(c=>c.code)),loadHoldings(CFG.filter(c=>c.type==='basket').map(c=>c.code))
+  ]);
+  const K = selectKrxReferenceConsensus(dailyResult.rows,new Date(now*1000));
+  if (!K) throw Error('최근 확정 KRX 종가 기준일을 찾지 못했습니다.');
+
+  const holdings = Object.fromEntries(CFG.filter(c=>c.type==='basket')
+    .map(c=>[c.code,usableHoldings(c.code,holdingsResult.holdings[c.code],now)]));
+  const symbols = symbolSet(holdings);
+  const range = now-K.t>4*86400?'1mo':'5d';
+  const {charts,errors,cache} = await loadCharts(symbols,range,12);
+  const cap = now-SAFE_LAG_SEC;
+  const fx = ratioLatest(charts['KRW=X'],K.t,cap);
+  const items = CFG.map(c=>estimateItem(c,findExactClose(dailyResult.rows[c.code],K.date),holdings[c.code],charts,K,cap,now));
+
+  const result = {
+    version:VERSION,generatedAt:iso(now),session,validation,
+    snapshot:{targetAt:iso(cap),asOfAt:iso(cap),lagSec:SAFE_LAG_SEC,safeLagSec:SAFE_LAG_SEC,label:session.label},
+    krxCloseDate:K.date,krxAnchorAt:iso(K.t),krxCloseSource:K.source,
+    krxConsensus:{votes:K.votes,total:K.total},
+    fx:{movePct:fx?pct(fx.factor):null,dataOk:!!fx,fallback:!fx,sourceAt:iso(fx?.sourceAt),ageSec:fx?now-fx.sourceAt:null},
+    items,sourceSummary:{
+      requestedSymbols:symbols.size,chartFailures:Object.keys(errors).length,
+      dailyFailures:Object.keys(dailyResult.errors).length,holdingsFailures:Object.keys(holdingsResult.errors).length
+    },
+    disclaimer:'완료된 5분봉을 ETF별로 맞춰 계산한 참고용 추정치입니다.'
+  };
+  if (debug) result.debug = {
+    chartRange:range,symbols:[...symbols],chartErrors:errors,chartCache:cache,
+    dailyErrors:dailyResult.errors,holdingsErrors:holdingsResult.errors,
+    latestBySymbol:Object.fromEntries([...symbols].map(symbol=>[symbol,iso(charts[symbol]?.at(-1)?.t)])),
     krxCandidates:K.candidates,cacheStats:cacheStats()
   };
   return result;
 }
-module.exports={buildEstimate,symbolSet,basketEquity,activeDriverSymbols,commonAsOf,SAFE_LAG_SEC};
+
+module.exports = {buildEstimate,estimateItem,usableHoldings,symbolSet,VERSION,SAFE_LAG_SEC};

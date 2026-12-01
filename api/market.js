@@ -26,13 +26,53 @@ async function daily(code) {
     return Array.isArray(j)?j:(j.priceInfos||j.prices||j.result||j.items||[]);
   },{ttlMs:5*60e3,staleMs:24*3600e3});
 }
+const BAR_SEC = 5*60;
+
+function completedBars(result) {
+  const close = result.indicators?.quote?.[0]?.close || [];
+  return (result.timestamp||[]).flatMap((start,i) => {
+    const p = close[i];
+    // Off-grid points may be the provider's current quote appended to the series.
+    return Number.isInteger(start) && start % BAR_SEC === 0 && Number.isFinite(p) && p > 0
+      ? [{t:start+BAR_SEC,p}] : [];
+  });
+}
+
+function parseHoldings(rows) {
+  if (!Array.isArray(rows) || !rows.length) throw Error('No disclosed holdings');
+  const date = rows[0].referenceDate, weights = {};
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(date)) throw Error('Invalid holdings date');
+  for (const row of rows) {
+    if (row.referenceDate !== date || row.componentMarketType !== '2') continue;
+    const symbol = /^([A-Z][A-Z0-9]{0,9})(?:\.(?:O|N|K|A|P))?$/.exec(row.componentReutersCode)?.[1];
+    const weight = Number(row.weight)/100;
+    if (symbol && weight>0 && weight<=1) weights[symbol] = (weights[symbol]||0)+weight;
+  }
+  const total = Object.values(weights).reduce((a,b)=>a+b,0);
+  if (total < 0.70 || total > 1.02 || Object.keys(weights).length > 12) throw Error('Incomplete holdings');
+  return {date,weights};
+}
+
+async function loadHoldings(codes) {
+  const holdings = {}, errors = {};
+  await Promise.all(codes.map(async code => {
+    try {
+      const url = `https://stock.naver.com/api/domestic/detail/${encodeURIComponent(code)}/ETFComponent?startIdx=0&pageSize=20`;
+      const result = await cached(`holdings:${code}`,async()=>parseHoldings(await fetchJson(url,{timeoutMs:3500})),{ttlMs:3600e3,staleMs:5*86400e3});
+      holdings[code] = {...result.value,source:result.cache==='stale'?'cache':'naver'};
+      if (result.warning) errors[code] = result.warning;
+    } catch (e) { errors[code] = e.message; }
+  }));
+  return {holdings,errors};
+}
+
 async function chart(symbol, range='5d') {
   const url=`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=5m&range=${range}&includePrePost=true&events=div%2Csplits`;
   return cached(`yahoo:${symbol}:${range}`,async()=>{
     const j=await fetchJson(url,{timeoutMs:4500}), r=j.chart?.result?.[0];
     if (!r) throw Error(`Yahoo ${symbol}: no result`);
-    const q=r.indicators?.quote?.[0]?.close || [];
-    const points=(r.timestamp||[]).map((t,i)=>({t,p:q[i]})).filter(v=>Number.isFinite(v.p)&&v.p>0);
+    if (symbol !== 'KRW=X' && r.meta?.currency !== 'USD') throw Error(`Yahoo ${symbol}: non-USD quote`);
+    const points=completedBars(r);
     if (!points.length) throw Error(`Yahoo ${symbol}: no points`);
     return points;
   },{ttlMs:45e3,staleMs:24*3600e3});
@@ -48,4 +88,4 @@ async function loadCharts(symbols, range='5d', concurrency=6) {
   await Promise.all(workers); return {charts,errors,cache};
 }
 function cacheStats(){return {...stats,entries:memory.size};}
-module.exports={daily,chart,loadDailies,loadCharts,cacheStats};
+module.exports={daily,chart,completedBars,parseHoldings,loadHoldings,loadDailies,loadCharts,cacheStats};
