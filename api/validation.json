@@ -1,0 +1,36 @@
+{
+  "first": "2026-11-04",
+  "last": "2026-12-01",
+  "days": 20,
+  "holdingsDate": "2026-12-02",
+  "byCode": {
+    "360200": {
+      "samples": 18,
+      "maePct": 0.24
+    },
+    "381170": {
+      "samples": 19,
+      "maePct": 0.59
+    },
+    "381180": {
+      "samples": 19,
+      "maePct": 1.52
+    },
+    "481190": {
+      "samples": 19,
+      "maePct": 0.68
+    },
+    "487230": {
+      "samples": 19,
+      "maePct": 1.43
+    },
+    "0183J0": {
+      "samples": 19,
+      "maePct": 1.35
+    },
+    "0072R0": {
+      "samples": 18,
+      "maePct": 0.3
+    }
+  }
+}
