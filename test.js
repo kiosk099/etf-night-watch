@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const {CFG,selectKrxReference,selectKrxReferenceConsensus,findExactClose,ratioLatest,marketSession,regularCloseBefore,fairEquity,classifyQuality,applyMoveScale} = require('./api/core');
 const {completedBars,parseHoldings} = require('./api/market');
-const {estimateItem,usableHoldings,symbolSet,SAFE_LAG_SEC} = require('./api/engine');
+const {estimateItem,estimatePortfolio,usableHoldings,symbolSet,SAFE_LAG_SEC} = require('./api/engine');
 const snapshots = require('./api/holdings.json');
 const t = date => Date.parse(date)/1000;
 const near = (a,b) => assert(Math.abs(a-b)<1e-10,`${a} should be near ${b}`);
@@ -97,5 +97,34 @@ assert.equal(basket.quality,'proxy');
 const fallback = estimateItem(testBasket,close,held,{'NQ=F':future,QQQ:equity,'KRW=X':future},{t:anchor},end,end+600);
 assert.equal(fallback.mode,'basket-fallback');
 assert.equal(fallback.coverage,0);
+
+const assetDate = '2026-12-02';
+const assetRows = [
+  {referenceDate:assetDate,componentCount:'3',weight:'60',componentReutersCode:'AAPL.O',
+    componentMarketType:'2',cuUnitQuantity:'20',evalAmount:'6000000'},
+  {referenceDate:assetDate,componentCount:'3',weight:'35',componentReutersCode:'MSFT.O',
+    componentMarketType:'2',cuUnitQuantity:'10',evalAmount:'3500000'},
+  {referenceDate:assetDate,componentCount:'3',weight:'5',componentReutersCode:null,
+    componentMarketType:'0',componentName:'원화현금',evalAmount:'500000'}
+];
+const assetHoldings = parseHoldings(assetRows);
+const k = {date:'2026-12-01'};
+const assetCharts = {
+  AAPL:[{t:latest-600,p:220},{t:latest+300,p:999}],
+  MSFT:[{t:latest-300,p:330}],
+  'KRW=X':[{t:latest,p:1400}]
+};
+const asset = estimatePortfolio({creationUnit:1000},assetHoldings,assetCharts,k,latest+300);
+assert.equal(asset.value,11280);
+assert.equal(asset.disclosedValue,10000);
+assert.equal(asset.asOfAt,new Date(latest*1000).toISOString());
+assert.equal(asset.oldestQuoteAt,new Date((latest-600)*1000).toISOString());
+assert.equal(estimatePortfolio({creationUnit:1000},assetHoldings,{...assetCharts,MSFT:[]},k,latest),null);
+assert.equal(estimatePortfolio({creationUnit:1000},assetHoldings,assetCharts,{date:'2026-12-03'},latest),null);
+assert.equal(estimatePortfolio({creationUnit:1000},assetHoldings,assetCharts,k,latest+5*86400),null);
+assert.equal(parseHoldings(assetRows.slice(0,2)).portfolio,undefined);
+assert.equal(parseHoldings([
+  ...assetRows.slice(0,2),{...assetRows[2],componentName:'달러현금'}
+]).portfolio,undefined);
 
 console.log('all tests passed');

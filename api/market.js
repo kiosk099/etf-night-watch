@@ -40,17 +40,40 @@ function completedBars(result) {
 
 function parseHoldings(rows) {
   if (!Array.isArray(rows) || !rows.length) throw Error('No disclosed holdings');
-  const date = rows[0].referenceDate, weights = {};
+  const date = rows[0].referenceDate, weights = {}, quantities = {};
   if (!/^20\d{2}-\d{2}-\d{2}$/.test(date)) throw Error('Invalid holdings date');
+
+  let complete = Number(rows[0].componentCount) === rows.length;
+  let cashKrw = 0, disclosedKrw = 0, hasCash = false;
   for (const row of rows) {
-    if (row.referenceDate !== date || row.componentMarketType !== '2') continue;
+    const evaluation = row.evalAmount == null || row.evalAmount === '' ? NaN : Number(row.evalAmount);
+    if (row.referenceDate !== date || !Number.isFinite(evaluation)) complete = false;
+    if (row.referenceDate !== date) continue;
+    if (Number.isFinite(evaluation)) disclosedKrw += evaluation;
+    if (row.componentMarketType === '0' && row.componentName === '원화현금' && Number.isFinite(evaluation)) {
+      cashKrw += evaluation;
+      hasCash = true;
+      continue;
+    }
+    if (row.componentMarketType !== '2') {
+      complete = false;
+      continue;
+    }
     const symbol = /^([A-Z][A-Z0-9]{0,9})(?:\.(?:O|N|K|A|P))?$/.exec(row.componentReutersCode)?.[1];
     const weight = Number(row.weight)/100;
+    const quantity = Number(row.cuUnitQuantity);
     if (symbol && weight>0 && weight<=1) weights[symbol] = (weights[symbol]||0)+weight;
+    if (symbol && Number.isFinite(quantity) && quantity>0 && evaluation>0) {
+      quantities[symbol] = (quantities[symbol]||0)+quantity;
+    } else {
+      complete = false;
+    }
   }
   const total = Object.values(weights).reduce((a,b)=>a+b,0);
   if (total < 0.70 || total > 1.02 || Object.keys(weights).length > 12) throw Error('Incomplete holdings');
-  return {date,weights};
+  // Weight-only estimates can still run when the disclosure cannot price a complete creation unit.
+  if (!complete || !hasCash || disclosedKrw<=0) return {date,weights};
+  return {date,weights,portfolio:{quantities,cashKrw,disclosedKrw}};
 }
 
 async function loadHoldings(codes) {
