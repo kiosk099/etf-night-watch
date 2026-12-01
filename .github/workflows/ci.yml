@@ -57,7 +57,7 @@ jobs:
           if (!['basket','basket-fallback'].includes(ai?.mode)) throw new Error('AI basket mode missing: ' + ai?.mode);
           const portfolios = d.items.filter(item => ['381170','481190','487230','0183J0'].includes(item.code));
           if (portfolios.some(item => !item.holdingsDate)) throw new Error('missing portfolio dates');
-          if (d.items.some(item => /실시간/.test(item.qualityLabel))) throw new Error('unexpected realtime label');
+          if (d.items.some(item => !item.qualityLabel || /실시간/.test(item.qualityLabel))) throw new Error('missing or unexpected quality label');
           if (Object.keys(d.validation?.byCode || {}).length !== 7) throw new Error('missing validation statistics');
           if (gold?.calibrationScale !== 0.8) throw new Error('gold calibration missing');
           console.log(JSON.stringify({

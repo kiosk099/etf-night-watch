@@ -70,6 +70,8 @@ const gold = estimateItem(CFG.at(-1),close,null,charts,{t:start},latest,now);
 assert.equal(gold.asOfLagSec,4200);
 assert.equal(gold.fxMovePct,null);
 assert.equal(gold.quality,'partial');
+assert(gold.qualityLabel.includes('환율 미반영'));
+assert.equal(sp.qualityLabel,'지연 시세');
 assert.equal(classifyQuality({dataOk:true,ageSec:1900}).quality,'stale');
 near(applyMoveScale(1.02,0.75),1.015);
 assert.equal(SAFE_LAG_SEC,600);
