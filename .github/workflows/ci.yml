@@ -42,7 +42,7 @@ jobs:
           const d = JSON.parse(fs.readFileSync('response.json', 'utf8'));
           const ok = Array.isArray(d.items) ? d.items.filter(x => x && x.dataOk).length : 0;
           const requested = d.sourceSummary?.requestedSymbols;
-          if (d.version !== '1.7.0') throw new Error('unexpected version: ' + d.version);
+          if (d.version !== '1.7.1') throw new Error('unexpected version: ' + d.version);
           if (!Array.isArray(d.items) || d.items.length !== 7) throw new Error('expected 7 ETF items');
           if (!d.krxCloseDate) throw new Error('missing krxCloseDate');
           if (!d.snapshot?.asOfAt) throw new Error('missing snapshot cutoff');
@@ -57,6 +57,10 @@ jobs:
           if (!['basket','basket-fallback'].includes(ai?.mode)) throw new Error('AI basket mode missing: ' + ai?.mode);
           const portfolios = d.items.filter(item => ['381170','481190','487230','0183J0'].includes(item.code));
           if (portfolios.some(item => !item.holdingsDate)) throw new Error('missing portfolio dates');
+          const assets = portfolios.filter(item => item.asset);
+          if (assets.length < 3 || assets.some(item => !Number.isFinite(item.asset.value) || item.asset.value <= 0 || !item.asset.asOfAt)) {
+            throw new Error('missing portfolio asset estimates: ' + assets.length);
+          }
           if (d.items.some(item => !item.qualityLabel || /실시간/.test(item.qualityLabel))) throw new Error('missing or unexpected quality label');
           if (Object.keys(d.validation?.byCode || {}).length !== 7) throw new Error('missing validation statistics');
           if (gold?.calibrationScale !== 0.8) throw new Error('gold calibration missing');

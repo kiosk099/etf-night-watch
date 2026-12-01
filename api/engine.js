@@ -6,7 +6,7 @@ const {loadDailies,loadCharts,loadHoldings,cacheStats} = require('./market');
 const backupHoldings = require('./holdings.json');
 const validation = require('./validation.json');
 
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const SAFE_LAG_SEC = 10*60;
 const MAX_FX_SKEW = 15*60;
 const MIN_COVERAGE = 0.75;
@@ -67,6 +67,27 @@ function basketEquity(c, holdings, charts, future, anchorT, targetT) {
   };
 }
 
+function estimatePortfolio(c, holdings, charts, K, cap) {
+  const portfolio = holdings?.portfolio;
+  if (!c.creationUnit || !portfolio || holdings.date < K.date) return null;
+  const fx = latestAtOrBefore(charts['KRW=X'],cap);
+  if (!fx || cap-fx.t > 4*86400) return null;
+
+  let usd = 0, oldest = fx.t;
+  for (const [symbol,quantity] of Object.entries(portfolio.quantities)) {
+    const quote = latestAtOrBefore(charts[symbol],fx.t);
+    if (!quote || fx.t-quote.t > 4*86400) return null;
+    usd += quantity*quote.p;
+    oldest = Math.min(oldest,quote.t);
+  }
+  const value = (usd*fx.p+portfolio.cashKrw)/c.creationUnit;
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return {
+    value,disclosedValue:portfolio.disclosedKrw/c.creationUnit,
+    holdingsDate:holdings.date,asOfAt:iso(fx.t),oldestQuoteAt:iso(oldest)
+  };
+}
+
 function estimateItem(c, close, holdings, charts, K, cap, now) {
   const direct = c.type==='future'||c.type==='timed';
   const futures = chooseFutures(c,charts,K.t,cap);
@@ -95,8 +116,9 @@ function estimateItem(c, close, holdings, charts, K, cap, now) {
     proxy:!!calc?.proxy||futures.backup,estimated:!direct && !!calc?.futureAt
   });
 
+  const asset = estimatePortfolio(c,holdings,charts,K,cap);
   return {
-    code:c.code,name:c.name,marketClose:close?.v??null,
+    code:c.code,name:c.name,marketClose:close?.v??null,supportsAssetEstimate:!!c.creationUnit,asset,
     estimate:dataOk ? close.v*candidateFactor : null,
     expectedMovePct:dataOk ? pct(candidateFactor) : null,
     rawExpectedMovePct:dataOk ? pct(calc.factor*fxFactor) : null,
@@ -140,7 +162,7 @@ async function buildEstimate({now=Math.floor(Date.now()/1000),debug=false}={}) {
       requestedSymbols:symbols.size,chartFailures:Object.keys(errors).length,
       dailyFailures:Object.keys(dailyResult.errors).length,holdingsFailures:Object.keys(holdingsResult.errors).length
     },
-    disclaimer:'완료된 5분봉을 ETF별로 맞춰 계산한 참고용 추정치입니다.'
+    disclaimer:'종가 기준 추정과 편입 수량을 시가로 평가한 1좌당 자산 추정치를 제공합니다.'
   };
   if (debug) result.debug = {
     chartRange:range,symbols:[...symbols],chartErrors:errors,chartCache:cache,
@@ -151,4 +173,4 @@ async function buildEstimate({now=Math.floor(Date.now()/1000),debug=false}={}) {
   return result;
 }
 
-module.exports = {buildEstimate,estimateItem,usableHoldings,symbolSet,VERSION,SAFE_LAG_SEC};
+module.exports = {buildEstimate,estimateItem,estimatePortfolio,usableHoldings,symbolSet,VERSION,SAFE_LAG_SEC};

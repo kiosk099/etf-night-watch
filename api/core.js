@@ -3,10 +3,10 @@ const {equityHours, krxCloseMinutes} = require('./calendar');
 const CFG = [
   {code:'360200', name:'ACE 미국S&P500', type:'future', primary:'ES=F', modelLabel:'S&P500 선물', confidence:'high'},
   {code:'381180', name:'TIGER 미국필라델피아반도체나스닥', type:'equity', primary:'SOXQ', future:'NQ=F', moveScale:0.75, modelLabel:'SOXQ + NQ 보정 ×0.75', confidence:'medium'},
-  {code:'381170', name:'TIGER 미국테크TOP10 INDXX', type:'basket', primary:'QQQ', future:'NQ=F', modelLabel:'TIGER 공시 편입 비중', confidence:'medium'},
-  {code:'481190', name:'SOL 미국테크TOP10', type:'basket', primary:'QQQ', future:'NQ=F', modelLabel:'SOL 공시 편입 비중', confidence:'medium'},
-  {code:'487230', name:'KODEX 미국AI전력핵심인프라', type:'basket', primary:'PAVE', future:'NQ=F', moveScale:0.80, modelLabel:'KODEX 공시 편입 비중 ×0.80', confidence:'medium'},
-  {code:'0183J0', name:'TIGER 미국우주테크', type:'basket', primary:'ARKX', future:'NQ=F', backupFuture:'RTY=F', modelLabel:'우주테크 공시 편입 비중', confidence:'medium'},
+  {code:'381170', creationUnit:50000, name:'TIGER 미국테크TOP10 INDXX', type:'basket', primary:'QQQ', future:'NQ=F', modelLabel:'TIGER 공시 편입 비중', confidence:'medium'},
+  {code:'481190', creationUnit:50000, name:'SOL 미국테크TOP10', type:'basket', primary:'QQQ', future:'NQ=F', modelLabel:'SOL 공시 편입 비중', confidence:'medium'},
+  {code:'487230', creationUnit:50000, name:'KODEX 미국AI전력핵심인프라', type:'basket', primary:'PAVE', future:'NQ=F', moveScale:0.80, modelLabel:'KODEX 공시 편입 비중 ×0.80', confidence:'medium'},
+  {code:'0183J0', creationUnit:50000, name:'TIGER 미국우주테크', type:'basket', primary:'ARKX', future:'NQ=F', backupFuture:'RTY=F', modelLabel:'우주테크 공시 편입 비중', confidence:'medium'},
   {code:'0072R0', name:'TIGER KRX금현물', type:'timed', primary:'GC=F', moveScale:0.80, modelLabel:'국제금 × 환율 ×0.80', confidence:'medium'}
 ];
 
